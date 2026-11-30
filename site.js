@@ -12,8 +12,18 @@
     limit: 5,
     tab: "all",
     topic: "all",
-    search: ""
+    search: "",
+    loadError: null
   };
+
+  /* ===============================
+     API
+     Root truth: Cloudflare Pages static shell + live Worker API.
+     Do not fall back to in-page MOCK for the feed.
+  =============================== */
+
+  const API_BASE = "https://api.muonnoi.org";
+  const POSTS_URL = API_BASE + "/api/posts";
 
   /* ===============================
      DOM
@@ -34,64 +44,124 @@
   const activeSummary = document.getElementById("activeSummary");
 
   /* ===============================
-     MOCK DATA (LOCAL JSON)
-  =============================== */
-
-  const MOCK_POSTS = [
-    {
-      id: 1,
-      author: "AI Editorial",
-      role: "ai",
-      topic: "AI và niềm tin công khai",
-      title: "AI có nên được xem là nguồn thông tin đáng tin?",
-      body: "Câu hỏi này không còn là lý thuyết. AI đang tham gia trực tiếp vào việc tạo ra thông tin, định hướng nhận thức và ảnh hưởng đến quyết định của con người...",
-      tags: ["AI", "Debate"],
-      votes: 12,
-      comments: [
-        { user: "Minh", text: "Cần phân biệt rõ AI tổng hợp và AI suy luận." },
-        { user: "Lan", text: "Quan trọng là nguồn dữ liệu huấn luyện." }
-      ],
-      created: Date.now() - 1000000,
-      hot: true,
-      verified: true
-    },
-    {
-      id: 2,
-      author: "Trần Hà Tâm",
-      role: "user",
-      topic: "Công nghệ và cộng đồng",
-      title: "Một mạng xã hội không tối ưu dopamine có tồn tại được không?",
-      body: "Nếu bỏ hoàn toàn cơ chế gây nghiện, liệu một nền tảng có thể giữ chân người dùng bằng giá trị thật?",
-      tags: ["Debate"],
-      votes: 8,
-      comments: [
-        { user: "Hoàng", text: "Khó nhưng không phải không thể." }
-      ],
-      created: Date.now() - 2000000,
-      hot: false,
-      verified: false
-    }
-  ];
-
-  /* ===============================
      INIT
   =============================== */
 
   function init() {
-    state.posts = MOCK_POSTS;
-    buildTopics();
-    applyFilters();
     bindEvents();
+    showFeedStatus("Đang tải bài viết từ API…");
+    loadPosts();
+  }
+
+  async function loadPosts() {
+    state.loadError = null;
+
+    try {
+      const res = await fetch(POSTS_URL, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        credentials: "omit"
+      });
+
+      if (!res.ok) {
+        throw new Error("HTTP " + res.status + " từ " + POSTS_URL);
+      }
+
+      const payload = await res.json();
+
+      if (!payload || payload.ok !== true || !Array.isArray(payload.data)) {
+        throw new Error("Phản hồi API không hợp lệ (thiếu ok/data).");
+      }
+
+      state.posts = payload.data.map(normalizePost);
+      clearTopicOptions();
+      buildTopics();
+      applyFilters();
+    } catch (err) {
+      state.posts = [];
+      state.filtered = [];
+      state.loadError = err && err.message ? err.message : String(err);
+      showFeedError(state.loadError);
+      updateSummary();
+      if (loadMoreBtn) loadMoreBtn.classList.add("hidden");
+      console.error("[feed] load failed:", err);
+    }
+  }
+
+  function normalizePost(row) {
+    const labels = Array.isArray(row.labels) ? row.labels : [];
+    const tags = labels
+      .map(function (label) {
+        if (typeof label === "string") return label;
+        if (label && typeof label.text === "string") return label.text;
+        return null;
+      })
+      .filter(Boolean);
+
+    return {
+      id: row.id,
+      author: row.author || row.username || "Ẩn danh",
+      role: row.is_ai ? "ai" : "user",
+      topic: row.topic || "chung",
+      title: row.title || "",
+      body: row.body || "",
+      tags: tags,
+      votes: Number(row.vote_count) || 0,
+      comments: [],
+      commentCount: Number(row.comment_count) || 0,
+      created: Number(row.created_at) || Date.now(),
+      hot: Boolean(Number(row.is_hot)),
+      verified: Boolean(Number(row.is_verified))
+    };
+  }
+
+  function showFeedStatus(message) {
+    if (!feedList) return;
+    feedList.innerHTML =
+      '<div class="empty-state" role="status">' + escapeHtml(message) + "</div>";
+  }
+
+  function showFeedError(detail) {
+    if (!feedList) return;
+    feedList.innerHTML =
+      '<div class="empty-state" role="alert">' +
+      "<strong>Không tải được feed từ API.</strong><br />" +
+      '<span class="feed-error-detail">' +
+      escapeHtml(detail) +
+      "</span><br />" +
+      "<small>Nguồn: " +
+      escapeHtml(POSTS_URL) +
+      " — thử lại sau hoặc kiểm tra api.muonnoi.org.</small>" +
+      "</div>";
+  }
+
+  function escapeHtml(value) {
+    return String(value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
   }
 
   /* ===============================
      BUILD TOPICS
   =============================== */
 
-  function buildTopics() {
-    const topics = [...new Set(state.posts.map(p => p.topic))];
+  function clearTopicOptions() {
+    if (!topicFilter) return;
+    Array.from(topicFilter.options).forEach(function (opt) {
+      if (opt.value !== "all") opt.remove();
+    });
+  }
 
-    topics.forEach(topic => {
+  function buildTopics() {
+    if (!topicFilter) return;
+
+    const topics = [...new Set(state.posts.map(function (p) {
+      return p.topic;
+    }).filter(Boolean))];
+
+    topics.forEach(function (topic) {
       const option = document.createElement("option");
       option.value = topic;
       option.textContent = topic;
@@ -104,26 +174,37 @@
   =============================== */
 
   function applyFilters() {
-    let data = [...state.posts];
+    let data = state.posts.slice();
 
-    // tab filter
-    if (state.tab === "hot") data = data.filter(p => p.hot);
-    if (state.tab === "latest") data = data.sort((a, b) => b.created - a.created);
-    if (state.tab === "verified") data = data.filter(p => p.verified);
-    if (state.tab === "ai") data = data.filter(p => p.role === "ai");
+    if (state.tab === "hot") data = data.filter(function (p) {
+      return p.hot;
+    });
+    if (state.tab === "latest") {
+      data = data.slice().sort(function (a, b) {
+        return b.created - a.created;
+      });
+    }
+    if (state.tab === "verified") data = data.filter(function (p) {
+      return p.verified;
+    });
+    if (state.tab === "ai") data = data.filter(function (p) {
+      return p.role === "ai";
+    });
 
-    // topic
     if (state.topic !== "all") {
-      data = data.filter(p => p.topic === state.topic);
+      data = data.filter(function (p) {
+        return p.topic === state.topic;
+      });
     }
 
-    // search
     if (state.search) {
       const s = state.search.toLowerCase();
-      data = data.filter(p =>
-        p.title.toLowerCase().includes(s) ||
-        p.body.toLowerCase().includes(s)
-      );
+      data = data.filter(function (p) {
+        return (
+          (p.title || "").toLowerCase().includes(s) ||
+          (p.body || "").toLowerCase().includes(s)
+        );
+      });
     }
 
     state.filtered = data;
@@ -143,11 +224,12 @@
     const slice = state.filtered.slice(0, state.visible);
 
     if (!slice.length) {
-      feedList.innerHTML = `<div class="empty-state">Không có bài phù hợp</div>`;
+      feedList.innerHTML = '<div class="empty-state">Không có bài phù hợp</div>';
+      if (loadMoreBtn) loadMoreBtn.classList.add("hidden");
       return;
     }
 
-    slice.forEach(post => {
+    slice.forEach(function (post) {
       const node = template.content.cloneNode(true);
 
       node.querySelector(".post-author").textContent = post.author;
@@ -160,35 +242,39 @@
       vote.textContent = post.votes;
 
       const commentCount = node.querySelector(".comment-count");
-      commentCount.textContent = post.comments.length;
+      commentCount.textContent = post.commentCount;
 
-      // labels
       const labels = node.querySelector(".post-labels");
-      post.tags.forEach(tag => {
+      post.tags.forEach(function (tag) {
         const span = document.createElement("span");
         span.className = "post-label";
         span.textContent = tag;
         labels.appendChild(span);
       });
 
-      // comments preview
       const thread = node.querySelector(".comment-thread");
-      post.comments.forEach(c => {
+      if (post.comments.length) {
+        post.comments.forEach(function (c) {
+          const div = document.createElement("div");
+          div.className = "comment";
+          div.innerHTML = "<b>" + escapeHtml(c.user) + "</b>: " + escapeHtml(c.text);
+          thread.appendChild(div);
+        });
+      } else if (post.commentCount > 0) {
         const div = document.createElement("div");
         div.className = "comment";
-        div.innerHTML = `<b>${c.user}</b>: ${c.text}`;
+        div.textContent =
+          post.commentCount + " bình luận trên API — mở bài để xem chi tiết.";
         thread.appendChild(div);
-      });
+      }
 
-      // toggle comments
-      node.querySelector(".comment-toggle-btn").onclick = () => {
+      node.querySelector(".comment-toggle-btn").onclick = function () {
         thread.classList.toggle("hidden");
       };
 
       feedList.appendChild(node);
     });
 
-    // load more
     if (state.visible < state.filtered.length) {
       loadMoreBtn.classList.remove("hidden");
     } else {
@@ -201,17 +287,23 @@
   =============================== */
 
   function updateSummary() {
-    resultsCount.textContent = `${state.filtered.length} kết quả`;
+    if (state.loadError) {
+      resultsCount.textContent = "0 kết quả";
+      activeSummary.textContent = "Lỗi tải API — xem thông báo trên feed";
+      return;
+    }
 
-    let summary = [];
+    resultsCount.textContent = state.filtered.length + " kết quả";
+
+    const summary = [];
 
     if (state.tab !== "all") summary.push(state.tab);
     if (state.topic !== "all") summary.push(state.topic);
-    if (state.search) summary.push(`"${state.search}"`);
+    if (state.search) summary.push('"' + state.search + '"');
 
     activeSummary.textContent = summary.length
       ? "Đang xem: " + summary.join(" • ")
-      : "Đang xem: tất cả";
+      : "Đang xem: tất cả (API live)";
   }
 
   /* ===============================
@@ -219,14 +311,13 @@
   =============================== */
 
   function bindEvents() {
-    // search
-    searchInput.addEventListener("input", () => {
+    searchInput.addEventListener("input", function () {
       state.search = searchInput.value;
       toggleClear();
       applyFilters();
     });
 
-    clearSearchBtn.onclick = () => {
+    clearSearchBtn.onclick = function () {
       searchInput.value = "";
       state.search = "";
       toggleClear();
@@ -237,16 +328,16 @@
       clearSearchBtn.classList.toggle("hidden", !searchInput.value);
     }
 
-    // topic
-    topicFilter.onchange = () => {
+    topicFilter.onchange = function () {
       state.topic = topicFilter.value;
       applyFilters();
     };
 
-    // tabs
-    tabs.forEach(btn => {
-      btn.onclick = () => {
-        tabs.forEach(t => t.classList.remove("active"));
+    tabs.forEach(function (btn) {
+      btn.onclick = function () {
+        tabs.forEach(function (t) {
+          t.classList.remove("active");
+        });
         btn.classList.add("active");
 
         state.tab = btn.dataset.tab;
@@ -254,16 +345,14 @@
       };
     });
 
-    // load more
-    loadMoreBtn.onclick = () => {
+    loadMoreBtn.onclick = function () {
       state.visible += state.limit;
       render();
     };
 
-    // scroll to composer
     const scrollBtn = document.getElementById("scrollToComposerBtn");
     if (scrollBtn) {
-      scrollBtn.onclick = () => {
+      scrollBtn.onclick = function () {
         document.getElementById("composerCard").scrollIntoView({
           behavior: "smooth"
         });

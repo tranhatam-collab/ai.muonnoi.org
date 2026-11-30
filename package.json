@@ -9,6 +9,7 @@
     "check:json": "node -e \"JSON.parse(require('fs').readFileSync('./data/feed.json','utf8')); console.log('feed.json OK')\"",
     "check:wrangler": "node -e \"JSON.parse(require('fs').readFileSync('./wrangler.json','utf8')); console.log('wrangler.json OK')\"",
     "check": "npm run check:json && npm run check:wrangler",
+    "smoke": "npm run check && node ./scripts/smoke.mjs",
     "lint": "echo \"No root lint task is configured for the static public shell\""
   },
   "engines": {
